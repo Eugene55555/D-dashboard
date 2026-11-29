@@ -41,6 +41,23 @@ class RealLayoutTest(unittest.TestCase):
             import_snapshot(Service(), 'sheet', HEADERS, Path(tmp)/'private'/'dimon.json')
         self.assertEqual(v.kwargs['ranges'], ["'Ввод KDP'!A4:AC", "'Справочник книг'!A:H"])
 
+    def test_money_basis_follows_header_wording(self):
+        rows, catalog = sample()
+        self.assertEqual(parse_sheet(rows, catalog, HEADERS)['money_basis'], 'actual')
+        rows[0][4] = 'Выручка, $\nоценка по текущим ценам'
+        rows[0][5] = 'Роялти, $\nоценка по текущим ставкам'
+        HEADERS['input'][4], HEADERS['input'][5] = rows[0][4], rows[0][5]
+        try:
+            self.assertEqual(parse_sheet(rows, catalog, HEADERS)['money_basis'], 'estimate_current_prices')
+        finally:
+            HEADERS['input'][4], HEADERS['input'][5] = 'Выручка', 'Роялти'
+
+    def test_formula_sentinel_is_reported_not_silently_zero(self):
+        rows, catalog = sample()
+        rows[1][4] = 'нет цен'
+        with self.assertRaisesRegex(ValueError, 'заполните цену'):
+            parse_sheet(rows, catalog, HEADERS)
+
     def test_price_timestamp_supports_fractional_sheets_serial_as_utc(self):
         rows, catalog = sample()
         catalog[1][6] = 46000.5

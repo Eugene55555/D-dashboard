@@ -76,6 +76,13 @@ def _pages(value, label):
     return _number(value, label, integer=True)
 
 
+def _money(value, label):
+    # Formula guards write these Russian sentinels instead of a number.
+    if isinstance(value, str) and value.strip().lower() in ('нет цен', 'нет ставок'):
+        raise ValueError(f'{label}: «{value.strip()}» — заполните цену и роялти в справочнике')
+    return _number(value, label, signed=True)
+
+
 def _text(value, label, *, required=False):
     if _blank(value) and not required:
         return None
@@ -142,12 +149,14 @@ def parse_sheet(input_rows, catalog_rows, headers):
             if value is not None:
                 units[asin] = value
         days.append({'date': day, 'total_units': _number(_cell(row, 1), f'input row {row_no} orders', integer=True),
-                     'total_revenue': _number(_cell(row, 4), f'input row {row_no} revenue', signed=True),
-                     'total_royalty': _number(_cell(row, 5), f'input row {row_no} royalty', signed=True),
+                     'total_revenue': _money(_cell(row, 4), f'input row {row_no} revenue'),
+                     'total_royalty': _money(_cell(row, 5), f'input row {row_no} royalty'),
                      'other_units': _number(_cell(row, 28), f'input row {row_no} other', integer=True),
                      'units_by_asin': units})
+    money_basis = 'estimate_current_prices' if all(
+        'оценка' in headers['input'][i].lower() for i in (4, 5)) else 'actual'
     return {'updated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'currency': 'USD',
-            'catalog': catalog, 'days': sorted(days, key=lambda d: d['date'])}
+            'money_basis': money_basis, 'catalog': catalog, 'days': sorted(days, key=lambda d: d['date'])}
 
 
 def import_snapshot(service, sheet_id, headers, output):
