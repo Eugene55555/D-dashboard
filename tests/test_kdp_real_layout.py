@@ -64,6 +64,38 @@ class RealLayoutTest(unittest.TestCase):
         result = parse_sheet(rows, catalog, HEADERS)
         self.assertEqual(result['catalog'][0]['price_observed_at'], '2025-12-09T12:00:00+00:00')
 
+    def test_twenty_one_asins_shift_other_books_to_ab(self):
+        asins = [f'B{i:09d}' for i in range(21)]
+        headers = {'input': ['Дата', 'Всего', 'По книгам', 'Проверка', 'Выручка, $', 'Роялти, $', 'Другие'],
+                   'catalog': ['ASIN', 'Автор', 'Книга', 'Страниц', 'Цена', 'Роялти', 'Дата цены', 'Источник'],
+                   'asins': asins}
+        head = headers['input'][:6] + [f'{a}\nКнига\n110 стр. · Paperback' for a in asins] + ['Другие книги, шт.']
+        headers['input'][6] = 'Другие книги, шт.'
+        catalog = [headers['catalog']] + [[a, 'Foxglen Press', 'Книга — Paperback', '110', 9.99, 2.0,
+                                          '2026-11-29T20:00:00+00:00', 'https://www.amazon.com/dp/' + a] for a in asins]
+        fact = [46000, 1, '', '', 12.0, 4.0] + [0] * 21 + [0]
+        fact[6] = 1
+        fact[6 + 8] = 2
+        fact[27] = 2
+        rows = [head, fact]
+        result = parse_sheet(rows, catalog, headers)
+        units = result['days'][0]['units_by_asin']
+        self.assertEqual((units[asins[0]], units[asins[8]], units[asins[1]]), (1, 2, 0))
+        self.assertEqual(len(units), 21)
+        self.assertEqual(result['days'][0]['other_units'], 2)
+
+        class Values:
+            def batchGet(self, **kwargs): self.kwargs = kwargs; return self
+            def execute(self): return {'valueRanges': [{'values': rows}, {'values': catalog}]}
+        v = Values()
+
+        class Service:
+            def spreadsheets(self): return self
+            def values(self): return v
+        with TemporaryDirectory() as tmp:
+            import_snapshot(Service(), 'sheet', headers, Path(tmp) / 'eugene.json')
+        self.assertEqual(v.kwargs['ranges'], ["'Ввод KDP'!A4:AB", "'Справочник книг'!A:H"])
+
     def test_malformed_multiline_asin_cannot_be_normalized(self):
         rows, catalog = sample()
         rows[0][6] = ' B000000000\nНеверный отступ'

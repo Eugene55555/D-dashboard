@@ -1,4 +1,4 @@
-"""Read-only KDP Sheets importer for the dimon account."""
+"""Read-only KDP Sheets importer for a dashboard account."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +13,14 @@ from pathlib import Path
 from app.config import ROOT
 
 ASIN = re.compile(r'[A-Z0-9]{10}\Z')
+
+
+def _col_letters(index):
+    letters, n = '', index + 1
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
 
 
 def _cell(row, index):
@@ -96,20 +104,21 @@ def parse_sheet(input_rows, catalog_rows, headers):
     if (not isinstance(headers, dict) or set(headers) != {'input', 'catalog', 'asins'}
             or not isinstance(headers['input'], list) or len(headers['input']) != 7
             or not isinstance(headers['catalog'], list) or len(headers['catalog']) != 8
-            or not isinstance(headers['asins'], list) or len(headers['asins']) != 22
+            or not isinstance(headers['asins'], list) or not 1 <= len(headers['asins']) <= 45
             or any(not isinstance(x, str) or not x for x in headers['input'] + headers['catalog'] + headers['asins'])):
-        raise ValueError('header manifest must contain input[7], catalog[8] and asins[22] exact labels')
+        raise ValueError('header manifest must contain input[7], catalog[8] and asins[N] exact labels')
+    other = 6 + len(headers['asins'])
     if not input_rows or not catalog_rows:
         raise ValueError('missing input or catalog header')
     header = input_rows[0]
-    if [_cell(header, i) for i in list(range(6)) + [28]] != headers['input']:
+    if [_cell(header, i) for i in list(range(6)) + [other]] != headers['input']:
         raise ValueError('input headers do not match manifest')
     if [_cell(catalog_rows[0], i) for i in range(8)] != headers['catalog'] or headers['catalog'][0] != 'ASIN':
         raise ValueError('catalog headers do not match manifest')
     asins = [_cell(header, i).split('\n', 1)[0] if isinstance(_cell(header, i), str) else _cell(header, i)
-             for i in range(6, 28)]
-    if any(not isinstance(a, str) or not ASIN.fullmatch(a) for a in asins) or len(set(asins)) != 22:
-        raise ValueError('expected 22 distinct exact ASIN headers in G:AB')
+             for i in range(6, other)]
+    if any(not isinstance(a, str) or not ASIN.fullmatch(a) for a in asins) or len(set(asins)) != len(asins):
+        raise ValueError(f'expected {len(asins)} distinct exact ASIN headers before the other-books column')
     if asins != headers['asins']:
         raise ValueError('ASIN headers do not match manifest positions')
     catalog = []
@@ -136,7 +145,7 @@ def parse_sheet(input_rows, catalog_rows, headers):
         raise ValueError('input ASIN missing from catalog')
     days, seen_dates = [], set()
     for row_no, row in enumerate(input_rows[1:], 2):
-        values = [_cell(row, i) for i in [1, 4, 5, *range(6, 29)]]
+        values = [_cell(row, i) for i in [1, 4, 5, *range(6, other + 1)]]
         if all(_blank(v) for v in values):
             continue
         day = _date(_cell(row, 0), f'input row {row_no}')
@@ -151,7 +160,7 @@ def parse_sheet(input_rows, catalog_rows, headers):
         days.append({'date': day, 'total_units': _number(_cell(row, 1), f'input row {row_no} orders', integer=True),
                      'total_revenue': _money(_cell(row, 4), f'input row {row_no} revenue'),
                      'total_royalty': _money(_cell(row, 5), f'input row {row_no} royalty'),
-                     'other_units': _number(_cell(row, 28), f'input row {row_no} other', integer=True),
+                     'other_units': _number(_cell(row, other), f'input row {row_no} other', integer=True),
                      'units_by_asin': units})
     money_basis = 'estimate_current_prices' if all(
         'оценка' in headers['input'][i].lower() for i in (4, 5)) else 'actual'
@@ -162,7 +171,8 @@ def parse_sheet(input_rows, catalog_rows, headers):
 def import_snapshot(service, sheet_id, headers, output):
     """Read both tabs, validate completely, then replace the private snapshot atomically."""
     response = service.spreadsheets().values().batchGet(
-        spreadsheetId=sheet_id, ranges=["'Ввод KDP'!A4:AC", "'Справочник книг'!A:H"],
+        spreadsheetId=sheet_id,
+        ranges=[f"'Ввод KDP'!A4:{_col_letters(6 + len(headers['asins']))}", "'Справочник книг'!A:H"],
         valueRenderOption='UNFORMATTED_VALUE', dateTimeRenderOption='SERIAL_NUMBER').execute()
     ranges = response.get('valueRanges', [])
     if len(ranges) != 2:
@@ -187,10 +197,12 @@ def import_snapshot(service, sheet_id, headers, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Import dimon KDP sheet read-only into private local snapshot')
+    parser = argparse.ArgumentParser(description='Import a KDP sheet read-only into a private local snapshot')
     parser.add_argument('--service-account', required=True, help='path to existing Google service account JSON')
-    parser.add_argument('--sheet-id', required=True, help='spreadsheet ID for dimon only')
-    parser.add_argument('--headers-json', required=True, help='path to JSON with exact input[7], catalog[8] and asins[22] headers')
+    parser.add_argument('--sheet-id', required=True, help='spreadsheet ID of this account only')
+    parser.add_argument('--headers-json', required=True, help='path to JSON with exact input[7], catalog[8] and asins[N] headers')
+    parser.add_argument('--out', default=str(ROOT / 'data' / 'kdp' / 'dimon.json'),
+                        help='private snapshot path (default: data/kdp/dimon.json)')
     args = parser.parse_args()
     with open(args.headers_json, encoding='utf-8') as stream:
         headers = json.load(stream)
@@ -202,8 +214,11 @@ def main():
     credentials = service_account.Credentials.from_service_account_file(
         args.service_account, scopes=['https://www.googleapis.com/auth/spreadsheets.readonly'])
     service = build('sheets', 'v4', credentials=credentials, cache_discovery=False)
-    snapshot = import_snapshot(service, args.sheet_id, headers, ROOT / 'data' / 'kdp' / 'dimon.json')
-    print(f"Imported {len(snapshot['catalog'])} catalog entries and {len(snapshot['days'])} days for dimon.")
+    output = Path(args.out)
+    if not output.is_absolute():
+        output = ROOT / output
+    snapshot = import_snapshot(service, args.sheet_id, headers, output)
+    print(f"Imported {len(snapshot['catalog'])} catalog entries and {len(snapshot['days'])} days into {output}.")
 
 
 if __name__ == '__main__':
