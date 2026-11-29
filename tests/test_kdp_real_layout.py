@@ -1,0 +1,55 @@
+"""Regression tests for the actual KDP sheet layout, using synthetic values only."""
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ingest.kdp import parse_sheet, import_snapshot
+
+ASINS = [f'B{i:09d}' for i in range(22)]
+HEADERS = {'input': ['Дата', 'Всего', 'По книгам', 'Проверка', 'Выручка', 'Роялти', 'Другие'],
+           'catalog': ['ASIN', 'Автор', 'Книга', 'Страниц', 'Цена', 'Роялти за 1', 'Дата цены', 'Источник'],
+           'asins': ASINS}
+
+
+def sample():
+    head = HEADERS['input'][:6] + [f'{a}\nНазвание книги\n120 стр. · Paperback' for a in ASINS] + [HEADERS['input'][6]]
+    cat = [HEADERS['catalog']] + [[a, 'Автор', 'Book — Paperback', '120', 9.99, '', '2026-11-29T19:02:29+00:00', 'https://www.amazon.com/dp/' + a] for a in ASINS]
+    return [head, [46000, 1, '', '', 12.34, 4.32, 1]], cat
+
+
+class RealLayoutTest(unittest.TestCase):
+    def test_parses_multiline_asin_header_text_pages_and_utc_timestamp(self):
+        rows, catalog = sample()
+        result = parse_sheet(rows, catalog, HEADERS)
+        self.assertEqual(result['days'][0]['units_by_asin'], {ASINS[0]: 1})
+        self.assertEqual(result['days'][0]['total_revenue'], 12.34)
+        self.assertEqual(result['catalog'][0]['pages'], 120)
+        self.assertEqual(result['catalog'][0]['title'], 'Book')
+        self.assertEqual(result['catalog'][0]['format'], 'Paperback')
+        self.assertEqual(result['catalog'][0]['price_observed_at'], '2026-11-29T19:02:29+00:00')
+
+    def test_fetch_starts_at_row4_to_exclude_title_and_intro(self):
+        rows, catalog = sample()
+        class Values:
+            def batchGet(self, **kwargs): self.kwargs=kwargs; return self
+            def execute(self): return {'valueRanges': [{'values':rows},{'values':catalog}]}
+        v=Values()
+        class Service:
+            def spreadsheets(self): return self
+            def values(self): return v
+        with TemporaryDirectory() as tmp:
+            import_snapshot(Service(), 'sheet', HEADERS, Path(tmp)/'private'/'dimon.json')
+        self.assertEqual(v.kwargs['ranges'], ["'Ввод KDP'!A4:AC", "'Справочник книг'!A:H"])
+
+    def test_price_timestamp_supports_fractional_sheets_serial_as_utc(self):
+        rows, catalog = sample()
+        catalog[1][6] = 46000.5
+        result = parse_sheet(rows, catalog, HEADERS)
+        self.assertEqual(result['catalog'][0]['price_observed_at'], '2025-12-09T12:00:00+00:00')
+
+    def test_malformed_multiline_asin_cannot_be_normalized(self):
+        rows, catalog = sample()
+        rows[0][6] = ' B000000000\nНеверный отступ'
+        with self.assertRaises(ValueError): parse_sheet(rows, catalog, HEADERS)
+
+if __name__ == '__main__': unittest.main()

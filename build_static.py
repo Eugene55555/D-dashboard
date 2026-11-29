@@ -27,6 +27,7 @@ except ImportError:  # локальная сборка без шифровани
     AESGCM = None
 
 STATIC_SRC = ROOT / "app" / "static"
+KDP_DIMON_PATH = ROOT / "data" / "kdp" / "dimon.json"
 PAGES = ("index.html", "style.css", "app.js", "local.js", "favicon.svg")
 
 GATE_HTML = """<div class="gate hidden" id="gate">
@@ -120,6 +121,12 @@ def write_ui(out_dir: Path, *, encrypted: bool) -> None:
 def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimon") -> dict:
     if not password and out_dir.resolve().is_relative_to((ROOT / 'docs').resolve()):
         raise SystemExit('В каталоге публикации и его подпапках разрешены только --ui-only или сборка с паролем')
+    kdp = None
+    if account_id == 'dimon' and KDP_DIMON_PATH.exists():
+        if not password:
+            raise SystemExit('Для сборки с KDP требуется шифрование')
+        with KDP_DIMON_PATH.open(encoding='utf-8') as stream:
+            kdp = json.load(stream)
     # Сборка вне опубликованного каталога (локальная проверка) пишет data.json
     # первой, до write_ui, поэтому каталог создаём сразу.
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -127,6 +134,8 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
     if account_id not in accounts:
         raise SystemExit(f"нет кабинета {account_id}; есть: {', '.join(accounts)}")
     account = accounts[account_id]
+    if kdp is not None and (account.id != 'dimon' or account.profile_id != '1794615056359259'):
+        raise SystemExit('KDP-снимок dimon несовместим с выбранным кабинетом')
     conn = connect(account.db_path)
 
     campaigns = rows(conn, """
@@ -167,6 +176,8 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
         FROM changes ch LEFT JOIN dim_campaign c ON c.campaign_id = ch.campaign_id
         ORDER BY ch.change_date DESC, ch.change_ts DESC""")
     coverage = rows(conn, "SELECT dataset, date, rows, spend, status FROM coverage ORDER BY date DESC")
+    fact_currencies = [r[0] for r in conn.execute(
+        "SELECT DISTINCT UPPER(currency) FROM fact_campaign_day WHERE currency IS NOT NULL AND TRIM(currency) <> '' ORDER BY 1")]
     runs = rows(conn, """SELECT run_id, started_at, finished_at, status, files, rows, source
                          FROM sync_runs ORDER BY started_at DESC LIMIT 20""")
 
@@ -196,6 +207,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
             "changes_min": changes_min,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "counts": counts,
+            "fact_currencies": fact_currencies,
             "targets": positives,
             "negatives": negatives,
         },
@@ -207,6 +219,8 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
         "coverage": coverage,
         "runs": runs,
     }
+    if kdp is not None:
+        payload['kdp'] = kdp
 
     plain_path = out_dir / "data.json"
     enc_path = out_dir / "data.enc.json"
