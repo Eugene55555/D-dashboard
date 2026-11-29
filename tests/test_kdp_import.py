@@ -36,7 +36,8 @@ class KdpImportTest(unittest.TestCase):
         result = parse_sheet([headers['input'][:6] + asins + [headers['input'][6]], day], catalog, headers)
         self.assertEqual(result['days'][0]['date'], '2025-12-09')
         self.assertEqual(result['days'][0]['total_units'], 0)
-        self.assertIsNone(result['days'][0]['total_revenue'])
+        # нулевые заказы при полной разбивке — 0 выручки: это факт, а не догадка
+        self.assertEqual(result['days'][0]['total_revenue'], 0)
         self.assertEqual(result['days'][0]['total_royalty'], 0)
         self.assertEqual(result['days'][0]['units_by_asin'], {asins[0]: 0})
         self.assertEqual(result['catalog'][0]['format'], 'Paperback')
@@ -64,6 +65,12 @@ class KdpImportTest(unittest.TestCase):
         class Service:
             def spreadsheets(self): return self
             def values(self): return values
+            def get(self, **kwargs):
+                class Meta:
+                    def execute(self_inner):
+                        return {'sheets': [{'properties': {'title': 'Ввод KDP'}},
+                                           {'properties': {'title': 'Справочник книг'}}]}
+                return Meta()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'private' / 'dimon.json'
             import_snapshot(Service(), 'sheet-id', headers, path)
