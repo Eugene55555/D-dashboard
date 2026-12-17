@@ -206,6 +206,8 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
     }
     positives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=0").fetchone()[0]
     negatives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=1").fetchone()[0]
+    from ingest.daily_history import through
+    history_through = through(conn, account)
     conn.close()
 
     payload = {
@@ -221,6 +223,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
             "date_min": span[0],
             "date_max": span[1],
             "changes_min": changes_min,
+            "history_through": history_through,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "counts": counts,
             "fact_currencies": fact_currencies,
