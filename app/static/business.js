@@ -17,7 +17,15 @@ const keys=[...adKeys,'units','revenue','royalty','refunds','adRoyalty','estimat
 function total(rows){return metrics(Object.fromEntries(keys.map(k=>[k,sum(rows,k)])))}
 function calculate(data,start,end,rate){
   const {facts,meta,kdp}=data;
-  const safe=meta.account.currency==='USD' && kdp.currency==='USD' && meta.fact_currencies?.join()==='USD';
+  // Валюта проверяется по фактам выбранного окна: AU-строки в AUD лежат в той же
+  // базе, но не делают US-деньги смешанными. Внутри окна смешение запрещено.
+  const windowFacts=facts.campaign_day.filter(r=>r[0]>=start&&r[0]<=end);
+  const hasCurrencyField=windowFacts.some(r=>r.length>8);
+  const windowCurrencies=hasCurrencyField?[...new Set(windowFacts.map(r=>String(r[8]||'').toUpperCase()))]:[];
+  const safe=meta.account.currency==='USD' && kdp.currency==='USD' &&
+    (hasCurrencyField
+      ? windowCurrencies.length===1 && windowCurrencies[0]==='USD'
+      : (meta.fact_currencies||[]).join()==='USD');
   const catalog=new Map(kdp.catalog.map(b=>[b.asin,b]));
   const names=new Map(data.campaigns.map(c=>[c.campaign_id,c.name]));
   const books=new Map(), daily=[];
@@ -26,7 +34,7 @@ function calculate(data,start,end,rate){
     const map=new Map();for(const r of rows){const d=r[field];if(within(d)){if(!map.has(d))map.set(d,[]);map.get(d).push(r)}}return map;
   };
   const reports=byDay(data.orders.days,'date'),ads=byDay(facts.campaign_day,0),products=byDay(facts.product_day,0);
-  const audits=byDay(data.coverage,'date');
+  const audits=byDay((data.coverage||[]).filter(c=>((c.currency||'USD')).toUpperCase()==='USD'),'date');
   const updates=byDay([...(data.changes||[]).map(c=>({date:c.change_date,label:c.field+' · '+c.campaign_name})),
     ...(kdp.history||[]).map(c=>({date:c.effective_from,label:'Цена / ставка · '+c.asin}))],'date');
   const asins=new Set(catalog.keys());

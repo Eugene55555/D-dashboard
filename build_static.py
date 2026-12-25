@@ -152,7 +152,8 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
 
     campaigns = rows(conn, """
         SELECT campaign_id, name, state, targeting_type, budget, budget_type, bid_strategy,
-               adj_top, adj_product_page, adj_rest, start_date, end_date, serving_status, updated_at
+               adj_top, adj_product_page, adj_rest, start_date, end_date, serving_status, updated_at,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM dim_campaign ORDER BY name""")
     adgroups = rows(conn, "SELECT ad_group_id, campaign_id, name, state, default_bid, serving_status FROM dim_adgroup")
     targets = rows(conn, """
@@ -168,25 +169,78 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
 
     facts = {}
     facts["campaign_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_campaign_day ORDER BY date, campaign_id""")]
     facts["adgroup_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, ad_group_id, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, ad_group_id, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_adgroup_day ORDER BY date""")]
     facts["target_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, ad_group_id, target_id, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, ad_group_id, target_id, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_target_day ORDER BY date""")]
     facts["searchterm_day"] = [list(r) for r in conn.execute("""
         SELECT date, campaign_id, ad_group_id, target_id, search_term, targeting, match_type,
-               impressions, clicks, spend, orders, sales, units
+               impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_searchterm_day ORDER BY date""")]
     facts["placement_day"] = [list(r) for r in conn.execute("""
-        SELECT date, campaign_id, placement, impressions, clicks, spend, orders, sales, units
+        SELECT date, campaign_id, placement, impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_placement_day ORDER BY date""")]
     facts["product_day"] = [list(r) for r in conn.execute("""
         SELECT date, campaign_id, ad_group_id, ad_id, asin, marketplace,
-               impressions, clicks, spend, orders, sales, units
+               impressions, clicks, spend, orders, sales, units,
+               COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_product_day ORDER BY date""")]
+
+    # Рынки: US-факты идут в привычные массивы, остальные (AU в AUD) — отдельно,
+    # чтобы ни один US-показатель не складывал разные валюты.
+    market_facts = [row for row in facts["campaign_day"]
+                    if str(row[8] or "USD").upper() != "USD"]
+    facts["campaign_day"] = [row for row in facts["campaign_day"]
+                             if str(row[8] or "USD").upper() == "USD"]
+    for key in ("adgroup_day", "target_day", "searchterm_day", "placement_day", "product_day"):
+        facts[key] = [row for row in facts[key] if str(row[-1] or "USD").upper() == "USD"]
+    markets = {}
+    for row in market_facts:
+        cur = str(row[8] or "USD").upper()
+        bucket = markets.setdefault(cur, {"currency": cur, "impressions": 0, "clicks": 0,
+                                          "spend": 0.0, "orders": 0, "sales": 0.0, "units": 0,
+                                          "dates": set(), "campaigns": {}})
+        bucket["impressions"] += row[2] or 0
+        bucket["clicks"] += row[3] or 0
+        bucket["spend"] += row[4] or 0
+        bucket["orders"] += row[5] or 0
+        bucket["sales"] += row[6] or 0
+        bucket["units"] += row[7] or 0
+        bucket["dates"].add(row[0])
+        camp = bucket["campaigns"].setdefault(row[1], {"campaign_id": row[1], "name": row[1],
+                                                       "impressions": 0, "clicks": 0, "spend": 0.0,
+                                                       "orders": 0, "sales": 0.0})
+        camp["impressions"] += row[2] or 0
+        camp["clicks"] += row[3] or 0
+        camp["spend"] += row[4] or 0
+        camp["orders"] += row[5] or 0
+        camp["sales"] += row[6] or 0
+    names = {c["campaign_id"]: c.get("name") for c in campaigns}
+    market_list = []
+    for cur, bucket in sorted(markets.items()):
+        for cid, camp in bucket["campaigns"].items():
+            camp["name"] = names.get(cid) or camp["name"]
+            camp["spend"] = round(camp["spend"], 2)
+            camp["sales"] = round(camp["sales"], 2)
+        market_list.append({
+            "currency": cur,
+            "impressions": bucket["impressions"], "clicks": bucket["clicks"],
+            "spend": round(bucket["spend"], 2), "orders": bucket["orders"],
+            "sales": round(bucket["sales"], 2), "units": bucket["units"],
+            "days": len(bucket["dates"]),
+            "date_min": min(bucket["dates"]) if bucket["dates"] else None,
+            "date_max": max(bucket["dates"]) if bucket["dates"] else None,
+            "campaigns": sorted(bucket["campaigns"].values(), key=lambda c: -c["spend"]),
+        })
 
     changes = rows(conn, """
         SELECT ch.change_date, ch.change_ts, ch.date_precision, ch.entity_type, ch.entity_id,
@@ -196,19 +250,32 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
                ch.field, ch.old_value, ch.new_value, ch.delta, ch.source, ch.actor, ch.summary
         FROM changes ch LEFT JOIN dim_campaign c ON c.campaign_id = ch.campaign_id
         ORDER BY ch.change_date DESC, ch.change_ts DESC""")
-    coverage = rows(conn, "SELECT dataset, date, rows, spend, status FROM coverage ORDER BY date DESC")
+    # Покрытие и валюты — только основного рынка (USD): строки AU в AUD не
+    # должны попадать в проверку денег США, у них отдельный блок рынков.
+    coverage = rows(conn, """SELECT dataset, date, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency,
+                              rows, spend, status
+                       FROM coverage
+                       WHERE UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD')) = 'USD'
+                       ORDER BY date DESC""")
     fact_currencies = [r[0] for r in conn.execute(
-        "SELECT DISTINCT UPPER(currency) FROM fact_campaign_day WHERE currency IS NOT NULL AND TRIM(currency) <> '' ORDER BY 1")]
+        "SELECT DISTINCT UPPER(currency) FROM fact_campaign_day "
+        "WHERE currency IS NOT NULL AND TRIM(currency) <> '' "
+        "AND UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD'))='USD' ORDER BY 1")]
     runs = rows(conn, """SELECT run_id, started_at, finished_at, status, files, rows, source
                          FROM sync_runs ORDER BY started_at DESC LIMIT 20""")
 
     span = conn.execute("SELECT MIN(date), MAX(date) FROM fact_campaign_day").fetchone()
     changes_min = conn.execute("SELECT MIN(change_date) FROM changes").fetchone()[0]
-    counts = {
-        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        for table in ("fact_campaign_day", "fact_target_day", "fact_searchterm_day",
-                      "fact_placement_day", "fact_product_day", "changes")
-    }
+    counts = {}
+    for table in ("fact_campaign_day", "fact_target_day", "fact_searchterm_day",
+                  "fact_placement_day", "fact_product_day", "changes"):
+        if table == "changes":
+            counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        else:
+            counts[table] = conn.execute(
+                f"SELECT COUNT(*) FROM {table} "
+                f"WHERE UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD'))='USD'"
+            ).fetchone()[0]
     positives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=0").fetchone()[0]
     negatives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=1").fetchone()[0]
     from ingest.daily_history import through
@@ -232,6 +299,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "counts": counts,
             "fact_currencies": fact_currencies,
+            "markets": market_list,
             "targets": positives,
             "negatives": negatives,
         },
@@ -240,6 +308,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
         "targets": targets,
         "products": products_meta,
         "facts": facts,
+        "market_facts": market_facts,
         "changes": changes,
         "coverage": coverage,
         "runs": runs,
