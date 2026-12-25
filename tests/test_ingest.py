@@ -88,6 +88,19 @@ class FactTests(Base):
         self.assertEqual(len(facts), 1)
         self.assertEqual(facts[0]["impressions"], 9)
 
+    def test_us_report_keeps_australia_and_splits_coverage(self):
+        import json
+        from ingest.load import import_folder
+        folder = Path(self.tmp.name)
+        (folder / 'account.json').write_text(json.dumps({'profile': {'currencyCode': 'USD'}}))
+        rows = [{'date.value':'2026-12-24','campaign.id':code,'campaign.name':'Test '+code,
+                 'budgetCurrency.value':code,'metric.impressions':10,'metric.totalCost':1}
+                for code in ('USD','AUD')]
+        (folder / 'campaign_window.json').write_text(json.dumps(rows))
+        import_folder(self.conn, folder, 'test')
+        for table in ('fact_campaign_day','coverage','dim_campaign'):
+            self.assertEqual({r[0] for r in self.conn.execute(f'SELECT currency FROM {table}')}, {'USD','AUD'}, table)
+
     def test_foreign_currency_rows_are_skipped(self):
         rows = [
             {"date.value": "2026-12-24", "campaign.id": "1", "campaign.name": "A",

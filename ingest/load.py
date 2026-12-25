@@ -165,9 +165,8 @@ def load_activity(
 ) -> int:
     """Загрузить строки отчёта, сложив дубликаты по зерну.
 
-    currency — валюта профиля из account.json: строки чужой валюты (например,
-    AU-кампании в отчёте US-профиля) в базу кабинета не берём, иначе отчёты
-    перестают сравниваться с KDP и кабинет блокирует денежные расчёты.
+    currency ограничивает импорт одним рынком. Обычный отчёт US-профиля
+    может включать и Австралию того же рекламного аккаунта.
     """
     table = FACT_TABLES[kind]
     keys = FACT_KEYS[kind]
@@ -187,6 +186,8 @@ def load_activity(
             slot["loaded_at"] = loaded_at
             grouped[key] = slot
         else:
+            if slot["currency"] != row["currency"]:
+                raise ValueError(f"Разные валюты одной строки {kind}: {key}")
             for metric in METRICS:
                 slot[metric] += row[metric]
     if not grouped:
@@ -203,6 +204,7 @@ def load_activity(
     conn.commit()
     if kind == "product_day":
         _sync_product_names(conn, grouped.values())
+    if kind in ("campaign_day", "product_day"):
         _sync_campaign_identities(conn, grouped.values())
     return len(grouped)
 
@@ -880,18 +882,18 @@ def import_folder(conn: sqlite3.Connection, folder: Path, run_id: str) -> dict[s
             continue
         if item["category"] == "activity":
             loaded_by_kind = {}
-            skipped_currency = 0
+            # Отдельная AU-выгрузка тоже содержит USD. Не перезаписываем
+            # ею основной рынок. В штатной US-выгрузке берём оба рынка.
+            allowed = {"USD", "AUD"} if currency == "USD" else {currency}
+            activity = [raw for raw in item["rows"] if not currency or
+                        (_text(raw.get("budgetCurrency.value")) or "USD").strip().upper() in allowed]
+            skipped_currency = len(item["rows"]) - len(activity)
             for dataset in kind:
                 loaded_by_kind[dataset] = load_activity(
-                    conn, dataset, item["rows"], f"file:{item['path'].name}", snapshot_at, currency=currency
+                    conn, dataset, activity, f"file:{item['path'].name}", snapshot_at
                 )
                 stats["facts"] += loaded_by_kind[dataset]
                 stats[f"fact_{dataset}"] += loaded_by_kind[dataset]
-            if currency:
-                skipped_currency = sum(
-                    1 for raw in item["rows"]
-                    if (_text(raw.get("budgetCurrency.value")) or "USD").strip().upper() != currency
-                )
             stats["skipped_currency"] += skipped_currency
             details.append({"file": item["path"].name, "kind": kind, "rows": len(item["rows"]),
                             "currency": currency, "skipped_currency": skipped_currency,

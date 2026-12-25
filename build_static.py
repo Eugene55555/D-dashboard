@@ -195,8 +195,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
                COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency
         FROM fact_product_day ORDER BY date""")]
 
-    # Рынки: US-факты идут в привычные массивы, остальные (AU в AUD) — отдельно,
-    # чтобы ни один US-показатель не складывал разные валюты.
+    # Основные массивы содержат оба рынка. Копия для совместимости со старой оболочкой.
     market_facts = [row for row in facts["campaign_day"]
                     if str(row[8] or "USD").upper() != "USD"]
     markets = {}
@@ -248,15 +247,11 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
                ch.field, ch.old_value, ch.new_value, ch.delta, ch.source, ch.actor, ch.summary
         FROM changes ch LEFT JOIN dim_campaign c ON c.campaign_id = ch.campaign_id
         ORDER BY ch.change_date DESC, ch.change_ts DESC""")
-    # Покрытие и валюты — только основного рынка (USD): строки AU в AUD не
-    # должны попадать в проверку денег США, у них отдельный блок рынков.
     coverage = rows(conn, """SELECT dataset, date, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency,
                               rows, spend, status
                        FROM coverage ORDER BY date DESC""")
     fact_currencies = [r[0] for r in conn.execute(
-        "SELECT DISTINCT UPPER(currency) FROM fact_campaign_day "
-        "WHERE currency IS NOT NULL AND TRIM(currency) <> '' "
-        "AND UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD'))='USD' ORDER BY 1")]
+        "SELECT DISTINCT UPPER(currency) FROM fact_campaign_day WHERE currency IS NOT NULL AND TRIM(currency) <> '' ORDER BY 1")]
     runs = rows(conn, """SELECT run_id, started_at, finished_at, status, files, rows, source
                          FROM sync_runs ORDER BY started_at DESC LIMIT 20""")
 
@@ -265,7 +260,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
     counts = {
         table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         for table in ("fact_campaign_day", "fact_target_day", "fact_searchterm_day",
-                      "fact_placement_day", "fact_product_day", "changes")
+                      "fact_placement_day", "fact_product_day", "fact_adgroup_day", "changes")
     }
     positives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=0").fetchone()[0]
     negatives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=1").fetchone()[0]
