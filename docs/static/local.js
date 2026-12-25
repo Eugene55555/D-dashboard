@@ -1250,6 +1250,10 @@ window.LocalAPI = (() => {
   }
 
   function showBusiness(el,start,end) {
+    if (!DATA) {
+      el.innerHTML = '<div class="card"><div class="card-body"><div class="empty">Войдите в кабинет, чтобы увидеть доходность.</div></div></div>';
+      return;
+    }
     const source={data:DATA,rate:datedRates().at};
     const redraw=()=>window.Business.render(el,source,start,end,redraw);
     redraw();
