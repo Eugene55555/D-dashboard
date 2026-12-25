@@ -48,7 +48,7 @@ function calculate(data,start,end,rate){
     const dayBooks=[];
     for(const b of books.values()){
       const {asin}=b, lines=items.filter(x=>x[4]===asin), royalties=report?.royalties.filter(x=>x.asin===asin)||[];
-      const x={date,units:report?(report.units_by_asin[asin]??0):null};
+      const x={date,units:report?(report.units_by_asin[asin]??0):null, kdpOK:!!report, adsOK:productOK};
       for(const k of ['royalty','revenue','refunds'])x[k]=report && safe?(royalties.length?sum(royalties,k):0):null;
       adKeys.forEach((k,i)=>x[k]=productOK?(lines.length?sum(lines,i+6):0):null);
       const unit=rate(asin,'royalty',date),estimate=n=>n===0?0:n!=null && Number.isFinite(unit)?unit*n:null;
@@ -59,7 +59,14 @@ function calculate(data,start,end,rate){
     const x=total(dayBooks);adKeys.forEach((k,i)=>x[k]=adsOK?sum(rows,i+2):null);
     daily.push(metrics({...x,date,adsOK,productOK,kdpOK:!!report,events:updates.get(date)||[]}));
   }
-  return {...total(daily),start,end,daily,safe,books:Array.from(books.values(),({byCampaign,...b})=>({...b,...total(b.daily),campaigns:daily.every(d=>d.productOK)?[...byCampaign.values()]:[]}))};
+  // Суммы и производные считаем по общим дням, где есть и KDP, и Ads: при
+  // неполном KDP (отчёт отстаёт на 1–2 дня) прочерк по всей сводке скрывает
+  // и корректные данные. Покрытие показываем отдельно в шапке.
+  const common=daily.filter(d=>d.adsOK&&d.kdpOK);
+  const bookRows=days=>days.filter(d=>d.adsOK&&d.kdpOK);
+  return {...total(common),start,end,daily,safe,days:daily.length,commonDays:common.length,
+    commonStart:common.length?common[0].date:null,commonEnd:common.length?common[common.length-1].date:null,
+    books:Array.from(books.values(),({byCampaign,...b})=>({...b,...total(bookRows(b.daily)),campaigns:daily.every(d=>d.productOK)?[...byCampaign.values()]:[]}))};
 }
 const fmt=(n,unit='')=>!Number.isFinite(n)?'—':(unit==='$'?'$':'')+n.toLocaleString('ru-RU',{maximumFractionDigits:2,minimumFractionDigits:unit==='$'?2:0})+(unit==='$'?'':unit);
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -116,12 +123,13 @@ function render(el,source,start,end,repaint){
   const funnel=group('Воронка рекламы',[['impressions','Показы'],['clicks','Клики'],['ctr','CTR','%'],['cpc','CPC','$'],['orders','Заказы Ads'],['cvr','Конверсия','%'],['cpa','Цена заказа','$'],['roas','ROAS','×']]);
   const more=group('Сверка начислений и оценок',[['adSales','Выручка Ads','$'],['adRoyalty','Роялти Ads ≈','$'],['adBurden','Расход / роялти Ads ≈','%'],['estimated','Роялти по заказам ≈','$'],['refunds','Возвраты, шт.']]);
   const status=['kdpOK','adsOK','productOK'].map((k,i)=>`${['KDP','Ads','По ASIN'][i]} ${m.daily.filter(d=>d[k]).length}/${n}`).join(' · ');
+  const basis=m.commonDays<n?` · сводка по общим дням ${m.commonStart?short(m.commonStart):'—'}–${m.commonEnd?short(m.commonEnd):'—'} (${m.commonDays} из ${n})`:'';
   const missing=m.daily.filter(d=>!d.adsOK||!d.kdpOK||!d.productOK);
   el.innerHTML=`<div class="bizHead">${Object.entries(tabs).map(([v,label])=>`<button data-mode="${v}" aria-pressed="${mode===v}">${label}</button>`).join('')}</div>
-  <div class="bizRange"><b>${start} — ${end}</b><label><input type="checkbox" ${stable?'checked':''}/> Без последних 14 дней Ads</label><small>${status}</small></div>
+  <div class="bizRange"><b>${start} — ${end}</b><label><input type="checkbox" ${stable?'checked':''}/> Без последних 14 дней Ads</label><small>${status}${basis}</small></div>
   <small>${prev.net==null?'Нет полного сравнения за':'Сравнение с'} ${prev.start} — ${prev.end} · Amazon.com · USD · Общая дата по ${through}</small>
   ${end>closed?'<p>Свежие продажи и атрибуция рекламы ещё могут измениться.</p>':''}
-  ${missing.length||!m.safe?'<p class="bizWarning">Недостаточно данных для части показателей. Пропуски не считаются нулями. Подробности — в источниках.</p>':''}
+  ${!m.safe?'<p class="bizWarning">Валюты источников не совпадают, денежные показатели не считаются. Подробности — в источниках.</p>':(missing.length?`<p class="bizWarning">Часть дней без KDP или Ads не суммируется: сводка посчитана по общим дням (${m.commonDays} из ${n}). Пропуски не считаются нулями. Подробности — в источниках.</p>`:'')}
   ${m.daily.some(x=>x.organic<0)?'<p>В отдельные дни реклама превышает заказы KDP. Отрицательная разница отражает несовпадение дат, а не отрицательные продажи.</p>':''}
   <div class="bizBody"></div>`;
   el.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;plot=mode==='money'?'money':'sales';repaint()});

@@ -25,3 +25,11 @@ test('null audit spend does not establish zero spend',()=>{
  const d=fixture();d.coverage[1].spend=null;d.facts.campaign_day[0][4]=0;assert.equal(calc(d).spend,null);
 });
 test('negative attribution differences remain signed',()=>{let d=fixture();d.orders.days[0].units_by_asin.A=1;assert.equal(calc(d).organic,-1)});
+test('partial KDP sums common days instead of blanking the summary',()=>{
+ const d=fixture(),next='2026-12-02';
+ d.facts.campaign_day.push([next,'c',100,10,30,1,40,2]);
+ d.coverage.push({date:next,dataset:'campaign_day',status:'OK',rows:1,spend:30});
+ const m=require('../app/static/business.js').calculate(d,day,next,(_,kind)=>kind==='price'?20:4);
+ assert.equal(m.days,2);assert.equal(m.commonDays,1);
+ assert.equal(m.royalty,12);assert.equal(m.spend,6);assert.equal(m.net,6);
+});
