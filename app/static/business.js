@@ -107,6 +107,15 @@ let mode='summary',plot='sales',stable=false,target=50;
 const tabs={summary:'Обзор',books:'Книги',sales:'Реклама и органика',money:'Финансы',diagnostics:'Диагностика',sources:'Источники'};
 function render(el,source,start,end,repaint){
   const {data,rate}=source;
+  // «Доходность» сравнивает рекламу с продажами KDP, а KDP ведётся только по
+  // Amazon.com в USD. Для другого рынка источник несопоставим — показываем
+  // честную заглушку, а не USD-роялти рядом с рекламой в AUD.
+  if(source.market && source.market!=='USD'){
+    el.innerHTML = '<div class="bizHead"><button aria-pressed="true">Обзор</button></div>'+
+      '<p class="bizWarning">Рынок ' + esc(source.market) + ': продажи KDP в кабинете не подключены (KDP ведётся по Amazon.com · USD). '+
+      'Рекламные показатели этого рынка — во вкладках «Кампании», «Ключи и цели», «Поисковые термины», «Размещения» и «Товары»; суммы там в валюте рынка.</p>';
+    return;
+  }
   const through=[data.orders.end,data.meta.date_max].sort()[0];
   const closed=shift(data.meta.date_max,-14);
   let n=Math.round((Date.parse(end)-Date.parse(start))/86400000)+1;

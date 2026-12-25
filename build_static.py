@@ -199,12 +199,10 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
     # чтобы ни один US-показатель не складывал разные валюты.
     market_facts = [row for row in facts["campaign_day"]
                     if str(row[8] or "USD").upper() != "USD"]
-    facts["campaign_day"] = [row for row in facts["campaign_day"]
-                             if str(row[8] or "USD").upper() == "USD"]
-    for key in ("adgroup_day", "target_day", "searchterm_day", "placement_day", "product_day"):
-        facts[key] = [row for row in facts[key] if str(row[-1] or "USD").upper() == "USD"]
     markets = {}
-    for row in market_facts:
+    # Группируем по всем строкам (USD + AU): meta.markets — полный список рынков,
+    # по нему интерфейс понимает, что рынков несколько, и подписывает валюту.
+    for row in facts["campaign_day"]:
         cur = str(row[8] or "USD").upper()
         bucket = markets.setdefault(cur, {"currency": cur, "impressions": 0, "clicks": 0,
                                           "spend": 0.0, "orders": 0, "sales": 0.0, "units": 0,
@@ -254,9 +252,7 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
     # должны попадать в проверку денег США, у них отдельный блок рынков.
     coverage = rows(conn, """SELECT dataset, date, COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'USD') AS currency,
                               rows, spend, status
-                       FROM coverage
-                       WHERE UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD')) = 'USD'
-                       ORDER BY date DESC""")
+                       FROM coverage ORDER BY date DESC""")
     fact_currencies = [r[0] for r in conn.execute(
         "SELECT DISTINCT UPPER(currency) FROM fact_campaign_day "
         "WHERE currency IS NOT NULL AND TRIM(currency) <> '' "
@@ -266,16 +262,11 @@ def build(account_id: str, out_dir: Path, password: str = "", login: str = "dimo
 
     span = conn.execute("SELECT MIN(date), MAX(date) FROM fact_campaign_day").fetchone()
     changes_min = conn.execute("SELECT MIN(change_date) FROM changes").fetchone()[0]
-    counts = {}
-    for table in ("fact_campaign_day", "fact_target_day", "fact_searchterm_day",
-                  "fact_placement_day", "fact_product_day", "changes"):
-        if table == "changes":
-            counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        else:
-            counts[table] = conn.execute(
-                f"SELECT COUNT(*) FROM {table} "
-                f"WHERE UPPER(COALESCE(NULLIF(TRIM(currency), ''), 'USD'))='USD'"
-            ).fetchone()[0]
+    counts = {
+        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in ("fact_campaign_day", "fact_target_day", "fact_searchterm_day",
+                      "fact_placement_day", "fact_product_day", "changes")
+    }
     positives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=0").fetchone()[0]
     negatives = conn.execute("SELECT COUNT(*) FROM dim_target WHERE is_negative=1").fetchone()[0]
     from ingest.daily_history import through
